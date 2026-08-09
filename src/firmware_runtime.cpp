@@ -24,7 +24,7 @@ bool read_file(const char *path, std::vector<unsigned char>& bytes)
     if (!input) return false;
     bytes.assign(std::istreambuf_iterator<char>(input),
         std::istreambuf_iterator<char>());
-    return input.eof() && !input.bad();
+    return !input.bad();
 }
 
 bool has_hash(const std::vector<unsigned char>& bytes, const char *expected)

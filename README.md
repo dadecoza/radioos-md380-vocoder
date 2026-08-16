@@ -1,99 +1,111 @@
 # RadioOS MD-380 vocoder
 
-Optional Dynarmic-based AMBE+2 encoder for RadioOS.
+Standalone AMBE+2 encoder using operator-supplied TYT MD-380 firmware. It
+converts exactly one 20 ms frame of 8 kHz mono signed-16 PCM (160 samples) into
+one nine-byte DMR AMBE+2/FEC frame. RadioOS, networking, audio devices and a UI
+are deliberately outside this repository.
 
-The project runs selected functions from user-supplied TYT MD-380 firmware
-inside the Dynarmic ARMv7 JIT. It converts one 20 ms frame of 8 kHz mono
-signed-16 PCM (160 samples) into one 9-byte DMR AMBE+2/FEC frame.
+## Backends and status
 
-It is deliberately a separate shared library:
+The public versioned `rmdv_*` C ABI is unchanged. CMake selects one internal
+backend:
 
-- RadioOS remains usable without it.
-- Platforms can choose another codec provider.
-- No MD-380 firmware is built into RadioOS or this library.
-- GPL and firmware provenance remain isolated and explicit.
+| Target | Backend | Status |
+| --- | --- | --- |
+| x86-64 Linux | Dynarmic ARMv7 JIT | Supported |
+| ARM64 Linux | Dynarmic ARMv7 JIT | Supported |
+| ARMv7 Linux / Android `armeabi-v7a` | direct Thumb-2 execution | Experimental |
 
-This is an experimental amateur-radio interoperability project. AMBE and
-AMBE+2 are trademarks of Digital Voice Systems, Inc. No affiliation or
-endorsement is implied.
+The native backend was executed on the physical Android 8.1 BQ268 on
+2026-08-16. Silence and deterministic non-silent outputs matched Dynarmic; a
+100-frame run averaged 0.535 ms with a 0.911 ms worst frame, so every observed
+frame met the 20 ms deadline. Results can vary with device load and must not be
+treated as a hard real-time guarantee.
 
-## Status
+`RMDV_BACKEND=AUTO` makes this selection; `DYNARMIC` and `NATIVE_ARMV7` can be
+selected explicitly. The native backend contains no JIT or full-system
+emulator. It maps only the validated application image, 128 KiB TCRAM and
+128 KiB SRAM at the addresses used by the isolated encoder.
 
-Milestone 1 provides:
+Native execution is technically plausible because the selected MD-380 routine
+uses the ARMv7 Thumb-2/AAPCS subset available to ARMv7-A user mode. It is not
+enough that both CPUs are “ARM32”: the entry address must have its Thumb bit
+set, the Cortex-M memory addresses must be recreated, and firmware that touches
+privileged or radio-peripheral state would not work. The selected encoder and
+captured SRAM image avoid those dependencies in the upstream ARMv7 Linux
+implementation.
 
-- a versioned C ABI;
-- x86-64 and ARM64 host support through Dynarmic;
-- runtime loading of operator-supplied firmware;
-- exact size and SHA-256 validation;
-- PCM-to-DMR-frame encoding;
-- a command-line probe;
-- no networking, audio-device access, RadioOS dependency, or firmware
-  downloader.
-
-The current ABI supports one active vocoder instance per process. Calls must
-be serialized by the consumer.
+Android remains device-policy dependent. The process must reserve
+`0x0800c000`, `0x10000000` and `0x20000000`, and Android/SELinux must allow the
+validated anonymous firmware mapping to transition from writable to
+read/execute. The implementation never holds a W+X mapping, explicitly flushes
+the instruction cache, validates exact sizes/hashes before mapping, and reports
+mapping, protection, illegal-instruction and memory-fault failures through the
+existing emulator error. It performs no allocation or file I/O during encode.
 
 ## Firmware
 
-This repository and its build products contain **no TYT firmware**.
-
-The operator supplies:
+This repository and its build products contain **no TYT firmware**. The
+operator supplies:
 
 | File | Size | Required SHA-256 |
 | --- | ---: | --- |
-| D002.032.bin | 994,304 bytes | c0351f250a834660641bca3b06be931c80cc1ed0ef808356c550b99cd0f4c632 |
-| d02032-core.img | 131,072 bytes | d40398183e9aa8db6288a62d9a0e0c233cb143ef5633680abd829cc03c719f66 |
+| `D002.032.bin` | 994,304 bytes | `c0351f250a834660641bca3b06be931c80cc1ed0ef808356c550b99cd0f4c632` |
+| `d02032-core.img` | 131,072 bytes | `d40398183e9aa8db6288a62d9a0e0c233cb143ef5633680abd829cc03c719f66` |
 
-D002.032.bin is the unwrapped MD-380 D2.32 application image. The upstream
-md380tools project contains the tool used to unwrap an OEM update file. The
-SRAM core image originates from the Dynarmic vocoder research project.
+The first file is the unwrapped D2.32 application. `md380tools` provides the
+OEM-update unwrapping tool; the SRAM core comes from the cited Dynarmic
+research. Files are ignored by Git and are never downloaded by this project.
+Host compatibility does not grant a firmware licence or establish provenance:
+operators remain responsible for lawful acquisition and use.
 
-Do not commit either file. Both filenames are ignored.
+## Host build and tests
 
-## Build
+Requirements are CMake 3.20+, C++20, Git and Boost headers. Dynarmic is fetched
+at a pinned revision.
 
-Requirements:
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DRMDV_TEST_FIRMWARE=/path/to/D002.032.bin \
+  -DRMDV_TEST_CORE=/path/to/d02032-core.img
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
 
-- CMake 3.20 or newer
-- a C++20 compiler
-- Git
-- Boost headers
-- a supported Dynarmic host (currently x86-64 or ARM64)
+The firmware-backed test covers silence, deterministic non-silent PCM,
+reference output, invalid files/sizes/hashes, nulls, inactive handles and short
+buffers. Without the two test cache variables, firmware-free ABI tests still
+run.
 
-Dynarmic is fetched at a pinned commit during configuration.
+## BQ268 (Android 8.1/API 27) probe
 
-    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-    cmake --build build -j
-    ctest --test-dir build --output-on-failure
+Enable USB debugging, connect exactly one BQ268 (or set `ANDROID_SERIAL`), then
+run from the repository root:
 
-The products are:
+```sh
+./tools/run_bq268_probe.sh /path/to/D002.032.bin /path/to/d02032-core.img
+```
 
-- libradioos_md380_vocoder.so (or the platform equivalent)
-- rmdv_probe
+The script finds the NDK through `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT`, SDK
+environment variables or common SDK paths; builds an Android API-27 PIE for
+`armeabi-v7a`; validates both images before transfer; and uses only
+`/data/local/tmp/rmdv-bq268-probe`. Its exit trap removes the two remote images,
+probe and directory using explicit paths. Root is not required.
 
-## Probe
+Expected silence is `ambe=bbea81724272006a6f`; the deterministic equivalence
+fixture is `ambe=99cca3708fae5deaab`. The final report includes 100 frames,
+total/average/worst encode time, and whether every observed call met 20 ms.
+Failure to reserve the exact addresses or obtain RX permission is an Android
+kernel/SELinux limitation, not an instruction emulator failure.
 
-Encode one silent frame:
+## C ABI and limitations
 
-    ./build/rmdv_probe D002.032.bin d02032-core.img
+See `include/radioos_md380_vocoder.h`. There is one active instance per process
+and calls must be serialized. The native signal guard is process-global for
+the duration of each firmware call, reinforcing that restriction. Only the
+known D2.32 encoder path is supported; decoding, other firmware revisions,
+radio peripherals and a complete Cortex-M environment are not.
 
-Encode the first 160 samples from a raw signed-16 little-endian PCM file:
-
-    ./build/rmdv_probe D002.032.bin d02032-core.img frame.s16le
-
-The utility prints the resulting nine bytes as one hexadecimal line. This is
-intended for comparison against the native ARMv7 md380_vocoder library.
-
-## C ABI
-
-See include/radioos_md380_vocoder.h. The central call is rmdv_encode(), which
-requires exactly 160 PCM samples and at least nine output bytes.
-
-RadioOS integration is intentionally deferred until the standalone output is
-verified against a known-good native encoder.
-
-## License and provenance
-
-This complete module is distributed under GPLv3. See LICENSE and NOTICE.md.
-The user-supplied firmware is not covered by this repository's license and is
-not distributed here.
+The project is GPLv3; see `NOTICE.md` for source provenance and `LICENSE` for
+terms. AMBE and AMBE+2 are trademarks of Digital Voice Systems, Inc.; no
+affiliation or endorsement is implied.

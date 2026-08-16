@@ -1,16 +1,15 @@
 #include "firmware_runtime.h"
+#include "runtime_backend.h"
 
 #include "picosha2.h"
 
 #include <algorithm>
-#include <array>
 #include <fstream>
 #include <iterator>
 #include <string>
 #include <vector>
 
 namespace {
-constexpr size_t kFirmwareCapacity = 0x100000;
 constexpr size_t kFirmwareSize = 994304;
 constexpr size_t kCoreSize = 0x20000;
 constexpr char kFirmwareSha256[] =
@@ -32,12 +31,6 @@ bool has_hash(const std::vector<unsigned char>& bytes, const char *expected)
     return picosha2::hash256_hex_string(bytes.begin(), bytes.end()) == expected;
 }
 }
-
-/* Symbols consumed by the vendored md380_vocoder_dynarmic source. */
-unsigned char firmware[kFirmwareCapacity] = {};
-unsigned char sram[kCoreSize] = {};
-unsigned int firmware_len = 0;
-unsigned int sram_len = 0;
 
 const char *rmdv_firmware_sha256(void) { return kFirmwareSha256; }
 const char *rmdv_core_sha256(void) { return kCoreSha256; }
@@ -70,18 +63,13 @@ rmdv_status_t rmdv_runtime_load(const char *firmware_path,
     if (!has_hash(core_bytes, kCoreSha256))
         return RMDV_ERR_CORE_HASH;
 
-    std::fill(std::begin(firmware), std::end(firmware), 0);
-    std::copy(firmware_bytes.begin(), firmware_bytes.end(), firmware);
-    std::copy(core_bytes.begin(), core_bytes.end(), sram);
-    firmware_len = static_cast<unsigned int>(firmware_bytes.size());
-    sram_len = static_cast<unsigned int>(core_bytes.size());
-    return RMDV_OK;
+    return rmdv_backend_init(firmware_bytes.data(), firmware_bytes.size(),
+        core_bytes.data(), core_bytes.size());
 }
 
 void rmdv_runtime_clear(void)
 {
-    std::fill(std::begin(firmware), std::end(firmware), 0);
-    std::fill(std::begin(sram), std::end(sram), 0);
-    firmware_len = 0;
-    sram_len = 0;
+    rmdv_backend_clear();
 }
+
+const char *rmdv_runtime_backend_name(void) { return rmdv_backend_name(); }

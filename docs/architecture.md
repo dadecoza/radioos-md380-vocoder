@@ -2,36 +2,72 @@
 
 The module has one narrow responsibility:
 
-    160 PCM samples -> MD-380 firmware under Dynarmic -> 9-byte DMR AMBE frame
+```text
+160 PCM samples -> validated firmware runtime -> 9-byte DMR AMBE frame
+```
 
-## Boundaries
+## Stable boundary and backend selection
 
-- The public header is C11-compatible and contains no C++ or Dynarmic types.
-- rmdv_abi.cpp owns lifecycle and translates failures into stable status
-  values. C++ exceptions do not cross the ABI.
-- firmware_runtime.cpp transactionally reads and validates both images before
-  copying either into the guest buffers.
-- The vendored codec owns the guest ARM register setup, memory map, AMBE call,
-  and DMR FEC/interleaving.
-- Dynarmic owns ARMv7 execution and host JIT generation.
+`include/radioos_md380_vocoder.h` is C11-compatible and exposes ABI version 1.
+`rmdv_abi.cpp` owns the single-instance lifecycle and stable errors;
+`firmware_runtime.cpp` reads and validates both complete images before passing
+bytes to `runtime_backend.h`. C++ exceptions and native firmware faults do not
+cross the ABI.
 
-## Bounds
+At configure time, `AUTO` selects native execution only for 32-bit ARM
+(`armeabi-v7a` on Android) and Dynarmic otherwise. The Dynarmic implementation
+retains the established guest register setup, memory model and FEC packing. The
+native implementation reuses the same addresses and packing tables without
+bringing a JIT to the constrained target.
 
-- Firmware: exactly 994,304 bytes.
-- SRAM core: exactly 131,072 bytes.
-- PCM input: exactly 160 signed 16-bit samples.
-- Encoded output: exactly 9 bytes.
-- One active instance per process.
-- No firmware download, network access, audio device, or background thread.
+## Why direct execution can work—and where it cannot
 
-The initialization path allocates emulator/JIT state. The per-frame encoding
-API performs synchronous bounded work and does not retain the caller's PCM or
-output pointers.
+The MD-380 is Cortex-M4 (ARMv7E-M), while the BQ268 application CPU is ARMv7-A.
+They are different profiles. Direct execution is limited to the encoder routine
+because inspection of upstream native and Dynarmic implementations establishes:
 
-## Planned RadioOS adapter
+- the selected routine is Thumb-2 and the call uses an odd function pointer;
+- its arguments follow 32-bit AAPCS (four registers, remaining words on stack);
+- its code/data accesses fit the captured flash, TCRAM and SRAM windows;
+- the path does not intentionally execute privileged Cortex-M exception/control
+  instructions or access radio peripherals.
 
-RadioOS should load the shared library through a platform-owned optional codec
-adapter. The DMR backend will receive only a generic synchronous encoder
-operation. It will collect three 9-byte frames into the existing 27-byte
-Rewind packet without learning about Dynarmic, firmware files, dynamic-library
-APIs, or platform paths.
+This does not make arbitrary MD-380 firmware executable. Any incompatible
+ARMv7E-M-only instruction, privileged operation, missing peripheral, bad memory
+access or Android execution denial is trapped and returned as
+`RMDV_ERR_EMULATOR` for this experimental backend.
+
+## Native memory and protection lifecycle
+
+| Guest address | Size | Initial | Steady state | Content |
+| --- | ---: | --- | --- | --- |
+| `0x0800c000` | 1 MiB | RW | RX | validated 994,304-byte application + zero tail |
+| `0x10000000` | 128 KiB | RW | RW | zeroed TCRAM |
+| `0x20000000` | 128 KiB | RW | RW | validated core image / working state |
+
+Mappings must land exactly; `MAP_FIXED_NOREPLACE` is preferred and a checked
+address hint supports older Android kernels. Firmware is copied while writable,
+the instruction cache is invalidated, and `mprotect` removes write access while
+adding execute access. Partial initialization unmaps everything. Teardown
+unmaps explicit ranges. Per-frame work is synchronous, allocation-free and
+filesystem-free.
+
+Android API 27 permits a PIE executable under `/data/local/tmp`, but actual low
+address availability and anonymous executable-memory SELinux policy are device
+properties. The BQ268 runner is therefore the feasibility probe: successful
+reference-equivalent frames prove instruction, ABI, mapping and policy
+compatibility together; an initialization error isolates mapping/W^X policy,
+while a caught encode fault identifies instruction or firmware-dependency
+incompatibility.
+
+## Bounds and exclusions
+
+- Firmware: exactly 994,304 bytes and one supported SHA-256.
+- SRAM core: exactly 131,072 bytes and one supported SHA-256.
+- Input/output: exactly 160 signed 16-bit samples and at least nine bytes.
+- One serialized active instance; no radio OS, peripherals, network, audio
+  device, downloader, background thread or general firmware emulation.
+
+Firmware licence/provenance is independent of CPU/Android compatibility. No
+firmware-derived file is committed, downloaded, built in or intentionally left
+on the device by the runner.

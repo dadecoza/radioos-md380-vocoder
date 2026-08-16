@@ -2,10 +2,11 @@
 #include "radioos_md380_vocoder.h"
 
 #include "firmware_runtime.h"
-#include "md380_vocoder.h"
+#include "runtime_backend.h"
 
 #include <exception>
 #include <new>
+#include <string>
 
 struct rmdv_vocoder {
     uint32_t marker;
@@ -26,8 +27,10 @@ uint32_t rmdv_abi_version(void) { return RMDV_ABI_VERSION; }
 
 const char *rmdv_build_id(void)
 {
-    return "radioos-md380-vocoder/0.1.0 abi1 "
-        "md380-vocoder-dynarmic GPLv3 dynarmic@9d45823";
+    static const std::string id = std::string(
+        "radioos-md380-vocoder/0.2.0 abi1 backend=") +
+        rmdv_runtime_backend_name();
+    return id.c_str();
 }
 
 const char *rmdv_expected_firmware_sha256(void)
@@ -77,19 +80,6 @@ rmdv_status_t rmdv_create(const char *firmware_path, const char *core_path,
         rmdv_runtime_clear();
         return status;
     }
-    try {
-        if (md380_init() != 0) {
-            rmdv_runtime_clear();
-            return RMDV_ERR_EMULATOR;
-        }
-    } catch (const std::exception&) {
-        rmdv_runtime_clear();
-        return RMDV_ERR_EMULATOR;
-    } catch (...) {
-        rmdv_runtime_clear();
-        return RMDV_ERR_EMULATOR;
-    }
-
     g_vocoder.marker = kMarker;
     g_active = true;
     *out_vocoder = &g_vocoder;
@@ -107,18 +97,12 @@ rmdv_status_t rmdv_encode(rmdv_vocoder_t *vocoder, const int16_t *pcm,
         return RMDV_ERR_PCM_LENGTH;
     if (ambe_capacity < RMDV_AMBE_BYTES_PER_FRAME)
         return RMDV_ERR_OUTPUT_LENGTH;
-    try {
-        md380_encode_fec(ambe, const_cast<int16_t *>(pcm));
-    } catch (...) {
-        return RMDV_ERR_EMULATOR;
-    }
-    return RMDV_OK;
+    return rmdv_backend_encode(pcm, ambe);
 }
 
 void rmdv_destroy(rmdv_vocoder_t *vocoder)
 {
     if (!g_active || vocoder != &g_vocoder) return;
-    md380_deinit();
     g_vocoder.marker = 0;
     g_active = false;
     rmdv_runtime_clear();
